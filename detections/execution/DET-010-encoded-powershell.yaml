@@ -1,0 +1,46 @@
+id: DET-010
+name: Encoded PowerShell Command Execution
+mitre_tactic: Execution
+mitre_technique: T1059
+mitre_subtechnique: T1059.001
+severity: high
+status: production
+description: |
+  Detects PowerShell processes launched with Base64-encoded commands via -EncodedCommand
+  or its common aliases (-enc, -en, -e). Attackers use encoding to obfuscate malicious
+  payloads and bypass signature-based detection, particularly for:
+  - Staged malware download-and-execute chains
+  - AMSI bypass attempts
+  - Cobalt Strike and similar C2 stager delivery
+
+  False positive guidance:
+  - Some legitimate management tools (e.g. SCCM, Azure Arc) use encoded commands
+  - Baseline normal encoded command hashes from known-good management systems
+  - Filter on process parent (svchost, SCCM client, known orchestrators)
+
+  Enrichment: consider decoding the Base64 payload inline using Splunk's
+  `base64decode` eval function for additional context in the alert.
+search: |
+  `windows_index` EventCode=4688 New_Process_Name="*powershell*"
+  | eval cmdline=coalesce(CommandLine, Process_Command_Line)
+  | where match(lower(cmdline), "-e(nc(odedcommand)?)?\s+[a-za-z0-9+/]{20,}")
+      OR match(lower(cmdline), "-encodedcommand\s+")
+  | eval payload_b64=replace(lower(cmdline), ".*-e(?:nc(?:odedcommand)?)?\s+([a-za-z0-9+/=]+).*", "\1")
+  | eval cmdline_len=len(cmdline)
+  | eval risk_score=case(
+      match(lower(cmdline), "iex|invoke-expression|downloadstring|webclient|bypass"), "critical",
+      cmdline_len > 500, "high",
+      true(), "medium")
+  | stats count by _time, ComputerName, SubjectUserName, New_Process_Name, cmdline, risk_score
+  | table _time, ComputerName, SubjectUserName, New_Process_Name, risk_score, cmdline
+  | sort - _time
+earliest_time: -60m
+cron: "*/15 * * * *"
+alert_threshold: 1
+suppression:
+  field: cmdline
+  period: 86400
+references:
+  - https://attack.mitre.org/techniques/T1059/001/
+  - https://docs.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4688
+tags: [powershell, execution, obfuscation, windows, endpoint]

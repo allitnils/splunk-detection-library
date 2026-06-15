@@ -1,0 +1,45 @@
+id: DET-030
+name: Token Impersonation via Secondary Logon
+mitre_tactic: Privilege Escalation
+mitre_technique: T1134
+mitre_subtechnique: T1134.001
+severity: high
+status: production
+description: |
+  Detects Windows logon events using LogonType 9 (NewCredentials), which is used
+  by tools like RunAs and token impersonation utilities to spawn a process under
+  a different identity without interactive authentication. Attackers use this to
+  escalate privileges using stolen credentials without triggering normal authentication
+  controls.
+
+  Windows Event 4624 with LogonType=9 indicates a process was started with alternate
+  credentials (credentials supplied at launch, not validated against DC at that point).
+
+  False positive guidance:
+  - Scheduled tasks using "Run as different user" configuration
+  - Legitimate RunAs usage by administrators (correlate with known admin workstations)
+  - Software deployment tools running as service accounts (allowlist known process names)
+search: |
+  `windows_index` EventCode=4624 Logon_Type=9
+  | eval user=TargetUserName
+  | eval subject_user=SubjectUserName
+  | eval logon_process=coalesce(LogonProcessName, Logon_Process)
+  | eval workstation=WorkstationName
+  | where NOT match(lower(user), "^(anonymous logon|system|local service|network service)$")
+  | where user != subject_user
+  | stats count, values(logon_process) AS logon_processes, dc(workstation) AS source_hosts
+    by _time, user, subject_user, IpAddress
+  | where NOT (match(lower(subject_user), "system|svc-|service") AND count < 3)
+  | eval risk=case(count > 5, "high", IpAddress!="127.0.0.1", "medium", true(), "low")
+  | table _time, subject_user, user, IpAddress, logon_processes, count, risk
+  | sort - risk, - count
+earliest_time: -60m
+cron: "*/15 * * * *"
+alert_threshold: 1
+suppression:
+  field: user
+  period: 3600
+references:
+  - https://attack.mitre.org/techniques/T1134/001/
+  - https://docs.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4624
+tags: [privilege-escalation, token, impersonation, windows, lateral-movement]

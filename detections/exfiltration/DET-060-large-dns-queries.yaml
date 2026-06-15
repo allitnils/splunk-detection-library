@@ -1,0 +1,61 @@
+id: DET-060
+name: DNS Exfiltration via Anomalous Query Volume or Length
+mitre_tactic: Exfiltration
+mitre_technique: T1048
+mitre_subtechnique: T1048.003
+severity: medium
+status: production
+description: |
+  Detects DNS-based data exfiltration through two complementary signals:
+  1. Unusually long DNS query strings (>60 chars in the subdomain portion), commonly
+     used to encode Base64 or hex data in DNS labels
+  2. Abnormally high DNS query volume from a single source within a short window,
+     indicating automated tunnelling activity
+
+  DNS exfiltration is favoured because DNS is almost universally allowed outbound
+  and rarely inspected. Tools include dnscat2, iodine, and custom C2 frameworks.
+
+  False positive guidance:
+  - Some CDN and analytics platforms use long DNS labels (add to allowlist by domain)
+  - High-volume resolvers (proxies, mail servers) may trigger volume threshold
+  - Dynamic DNS providers sometimes generate long labels
+
+  Tuning: adjust query_len threshold per environment baseline.
+  Run baseline: | stats avg(query_len) AS avg_len, stdev(query_len) AS stdev_len by src_ip
+search: |
+  `network_index` sourcetype IN (stream:dns, dns, pan:dns, cisco:asa)
+  | eval query=coalesce(query, name, dns_query)
+  | eval src_ip=coalesce(src_ip, src)
+  | eval query_len=len(query)
+  | eval subdomain_labels=mvcount(split(replace(query, "\\.[^\\.]+\\.[^\\.]+$", ""), "."))
+  | eval longest_label=0
+  | foreach label [eval longest_label=max(longest_label, len("<<FIELD>>"))]
+  | bucket _time span=5m
+  | stats
+      count AS query_count,
+      avg(query_len) AS avg_query_len,
+      max(query_len) AS max_query_len,
+      max(subdomain_labels) AS max_labels,
+      dc(query) AS unique_queries,
+      values(query) AS sample_queries
+    by _time, src_ip
+  | eval signal=case(
+      max_query_len > 100, "long-query",
+      query_count > 500 AND unique_queries > 400, "high-volume-unique",
+      query_count > 200 AND avg_query_len > 50, "high-volume-long-avg",
+      true(), null())
+  | where isnotnull(signal)
+  | eval risk=case(signal="long-query" AND query_count > 100, "high", signal="long-query", "medium", true(), "medium")
+  | table _time, src_ip, signal, query_count, avg_query_len, max_query_len, unique_queries, risk
+  | sort - risk, - query_count
+earliest_time: -30m
+cron: "*/10 * * * *"
+alert_threshold: 1
+suppression:
+  field: src_ip
+  period: 3600
+references:
+  - https://attack.mitre.org/techniques/T1048/003/
+  - https://github.com/iagox86/dnscat2
+  - https://www.sans.org/reading-room/whitepapers/dns/detecting-dns-tunneling-34152
+tags: [exfiltration, dns, tunnelling, network, c2]

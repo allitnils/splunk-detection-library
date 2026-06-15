@@ -1,0 +1,42 @@
+id: DET-020
+name: New User Added to Local Administrators Group
+mitre_tactic: Persistence
+mitre_technique: T1098
+mitre_subtechnique: ""
+severity: critical
+status: production
+description: |
+  Detects a user account being added to the local Administrators group on a Windows
+  endpoint. This is a high-signal persistence and privilege escalation indicator —
+  attackers add accounts to this group to maintain persistent privileged access even
+  if their primary method of access is detected and removed.
+
+  Windows Event 4732: A member was added to a security-enabled local group.
+
+  False positive guidance:
+  - IT helpdesk granting temporary local admin (should go through PAM/PIM, not direct group add)
+  - Software deployment requiring local admin (should use service accounts, not user accounts)
+  - Domain controller replication events (filter on ComputerName = domain controllers)
+search: |
+  `windows_index` EventCode=4732
+  | eval group=coalesce(Group_Name, TargetUserName)
+  | where lower(group)="administrators" OR lower(group)="administrateurs"
+  | eval added_user=coalesce(Member_Security_ID, MemberSid)
+  | eval added_by=SubjectUserName
+  | eval computer=ComputerName
+  | lookup ad_admin_computers ComputerName AS computer OUTPUT is_dc
+  | where isnull(is_dc) OR is_dc!="true"
+  | stats count by _time, computer, added_user, added_by, group
+  | where NOT match(lower(added_by), "^(system|nt authority|sccm.*|mgmt.*)")
+  | table _time, computer, group, added_user, added_by
+  | sort - _time
+earliest_time: -24h
+cron: "0 * * * *"
+alert_threshold: 1
+suppression:
+  field: added_user
+  period: 86400
+references:
+  - https://attack.mitre.org/techniques/T1098/
+  - https://docs.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4732
+tags: [persistence, privilege-escalation, windows, local-admin, endpoint]

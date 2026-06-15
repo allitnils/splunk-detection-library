@@ -1,0 +1,46 @@
+id: DET-021
+name: Suspicious Scheduled Task Created
+mitre_tactic: Persistence
+mitre_technique: T1053
+mitre_subtechnique: T1053.005
+severity: high
+status: production
+description: |
+  Detects new scheduled tasks created with suspicious characteristics — particularly
+  tasks pointing to temp directories, user profile paths, encoded commands, or remote
+  network locations. Scheduled tasks are a favoured persistence mechanism because they
+  survive reboots and blend in with legitimate system tasks.
+
+  Windows Event 4698: A scheduled task was created.
+
+  False positive guidance:
+  - Software installers frequently create scheduled tasks (filter on known installer processes)
+  - Windows Update and Windows Defender create tasks at known paths
+  - Allowlist known management tool task names (e.g. tasks prefixed with "MicrosoftEdgeUpdate")
+search: |
+  `windows_index` EventCode=4698
+  | spath input=TaskContent path=Task.Actions.Exec.Command output=task_command
+  | spath input=TaskContent path=Task.Actions.Exec.Arguments output=task_args
+  | spath input=TaskContent path=Task.Principals.Principal.RunLevel output=run_level
+  | spath input=TaskContent path=Task.RegistrationInfo.Author output=task_author
+  | eval full_cmd=task_command." ".coalesce(task_args, "")
+  | eval suspicious=case(
+      match(lower(full_cmd), "\\\\temp\\\\|\\\\appdata\\\\|%temp%|%appdata%"), "suspicious-path",
+      match(lower(full_cmd), "-encodedcommand|-enc "), "encoded-cmd",
+      match(lower(full_cmd), "http://|https://|\\\\\\\\"), "network-path",
+      match(lower(full_cmd), "powershell|cmd\.exe|wscript|cscript|mshta"), "interpreter",
+      run_level="HighestAvailable", "elevated",
+      true(), null())
+  | where isnotnull(suspicious)
+  | table _time, ComputerName, SubjectUserName, TaskName, task_command, task_args, run_level, suspicious
+  | sort - _time
+earliest_time: -24h
+cron: "0 * * * *"
+alert_threshold: 1
+suppression:
+  field: TaskName
+  period: 86400
+references:
+  - https://attack.mitre.org/techniques/T1053/005/
+  - https://docs.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4698
+tags: [persistence, scheduled-task, windows, endpoint]

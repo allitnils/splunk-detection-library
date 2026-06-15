@@ -1,0 +1,52 @@
+id: DET-040
+name: LSASS Memory Dump Attempt
+mitre_tactic: Credential Access
+mitre_technique: T1003
+mitre_subtechnique: T1003.001
+severity: critical
+status: production
+description: |
+  Detects attempts to dump memory from the LSASS (Local Security Authority Subsystem
+  Service) process — the primary credential extraction technique used by Mimikatz,
+  Cobalt Strike, and similar post-exploitation tools. LSASS stores NTLM hashes,
+  Kerberos tickets, and plaintext credentials in memory.
+
+  Signals detected:
+  - Process access events targeting lsass.exe (Sysmon Event 10)
+  - Process creation with lsass in command line arguments
+  - procdump.exe, comsvcs.dll MiniDump, or direct API calls
+
+  Requires Sysmon deployed with at minimum Event 10 (ProcessAccess) enabled.
+
+  False positive guidance:
+  - Windows Defender (MsMpEng.exe) regularly scans LSASS — excluded below
+  - Some endpoint security products access LSASS for tamper protection
+  - Allowlist your EDR agent process name
+search: |
+  `windows_index` (EventCode=10 OR EventCode=4688)
+  | eval target=coalesce(TargetImage, TargetProcessName, "")
+  | eval source_proc=coalesce(SourceImage, New_Process_Name, "")
+  | eval cmdline=coalesce(CallTrace, CommandLine, Process_Command_Line, "")
+  | where (match(lower(target), "lsass") OR match(lower(cmdline), "lsass"))
+  | where NOT match(lower(source_proc), "msmeng|windows defender|wdfilter|csagent|falcon|cylance|cb\.exe|svchost")
+  | eval technique=case(
+      match(lower(cmdline), "procdump"), "procdump",
+      match(lower(cmdline), "comsvcs"), "comsvcs-minidump",
+      match(lower(cmdline), "mimikatz|sekurlsa"), "mimikatz",
+      match(lower(cmdline), "task manager|taskmgr"), "task-manager-dump",
+      EventCode=10, "direct-process-access",
+      true(), "unknown")
+  | stats count by _time, ComputerName, source_proc, target, technique, cmdline
+  | table _time, ComputerName, source_proc, target, technique, count, cmdline
+  | sort - _time
+earliest_time: -60m
+cron: "*/10 * * * *"
+alert_threshold: 1
+suppression:
+  field: ComputerName
+  period: 3600
+references:
+  - https://attack.mitre.org/techniques/T1003/001/
+  - https://github.com/gentilkiwi/mimikatz
+  - https://docs.microsoft.com/en-us/sysinternals/downloads/procdump
+tags: [credential-access, lsass, mimikatz, windows, endpoint, sysmon]

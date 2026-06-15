@@ -1,0 +1,45 @@
+id: DET-011
+name: Living-off-the-Land Binary (LOLBas) Abuse
+mitre_tactic: Execution
+mitre_technique: T1218
+mitre_subtechnique: ""
+severity: high
+status: production
+description: |
+  Detects execution of Windows built-in binaries commonly abused by attackers to
+  proxy malicious code execution, bypass application whitelisting, and avoid AV
+  detection. These "living-off-the-land" binaries (LOLBas) are signed Microsoft
+  executables repurposed for malicious use.
+
+  Requires the lolbas_binaries.csv lookup table to be loaded in Splunk.
+  Upload from: lib/lookups/lolbas_binaries.csv
+
+  False positive guidance:
+  - IT management tools legitimately use certutil, msiexec, etc.
+  - Baseline normal command-line patterns per binary per environment
+  - The risk_score field from the lookup helps prioritise — focus on score >= 7
+search: |
+  `windows_index` EventCode=4688
+  | eval process_name=lower(replace(New_Process_Name, ".*\\\\", ""))
+  | eval cmdline=coalesce(CommandLine, Process_Command_Line)
+  | lookup lolbas_binaries process_name OUTPUT risk_score, description AS lolbas_description, mitre_technique AS lolbas_technique
+  | where isnotnull(risk_score) AND risk_score >= 5
+  | eval suspicious_args=case(
+      process_name="certutil.exe" AND match(lower(cmdline), "-decode|-urlcache|-encode"), "yes",
+      process_name="regsvr32.exe" AND match(lower(cmdline), "/s|/u|scrobj"), "yes",
+      process_name="mshta.exe" AND match(lower(cmdline), "http|vbscript|javascript"), "yes",
+      process_name="bitsadmin.exe" AND match(lower(cmdline), "/transfer|/download"), "yes",
+      true(), "review")
+  | where suspicious_args="yes" OR risk_score >= 8
+  | table _time, ComputerName, SubjectUserName, process_name, risk_score, lolbas_technique, suspicious_args, cmdline
+  | sort - risk_score, - _time
+earliest_time: -60m
+cron: "*/15 * * * *"
+alert_threshold: 1
+suppression:
+  field: ComputerName
+  period: 1800
+references:
+  - https://attack.mitre.org/techniques/T1218/
+  - https://lolbas-project.github.io/
+tags: [lolbas, execution, bypass, windows, endpoint]

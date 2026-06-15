@@ -1,0 +1,39 @@
+id: DET-001
+name: Brute Force Authentication
+mitre_tactic: Initial Access
+mitre_technique: T1110
+mitre_subtechnique: T1110.001
+severity: high
+status: production
+description: |
+  Detects more than 10 failed authentication attempts originating from a single
+  source IP within a 5-minute window. This pattern is consistent with brute force
+  attacks, password spray campaigns, and automated credential stuffing.
+
+  False positive guidance:
+  - Misconfigured service accounts with expired passwords (exclude known service IPs)
+  - Penetration test activity (coordinate with red team on source IP ranges)
+  - Users who have forgotten their password after account lockout (low count, single user)
+
+  Tuning: raise the threshold to 25+ in environments with many mobile/VPN users.
+search: |
+  (`auth_index`) (EventCode=4625 OR "Failed password" OR "authentication failure")
+  | eval src_ip=coalesce(src_ip, src, Source_Network_Address)
+  | eval user=coalesce(user, Account_Name, TargetUserName)
+  | bucket _time span=5m
+  | stats count AS failed_attempts, dc(user) AS unique_users, values(user) AS users
+    by _time, src_ip
+  | where failed_attempts > 10
+  | eval risk_score=case(failed_attempts > 50, "critical", failed_attempts > 25, "high", true(), "medium")
+  | sort - failed_attempts
+  | table _time, src_ip, failed_attempts, unique_users, users, risk_score
+earliest_time: -15m
+cron: "*/5 * * * *"
+alert_threshold: 1
+suppression:
+  field: src_ip
+  period: 3600
+references:
+  - https://attack.mitre.org/techniques/T1110/001/
+  - https://docs.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4625
+tags: [authentication, brute-force, windows, linux, credential]

@@ -1,0 +1,24 @@
+id: DET-XXX
+name: Detection Name
+mitre_tactic: ""          # Initial Access / Execution / Persistence / Privilege Escalation / Defense Evasion / Credential Access / Lateral Movement / Exfiltration
+mitre_technique: "T0000"
+mitre_subtechnique: ""    # e.g. T0000.001 — leave blank if none
+severity: medium          # critical / high / medium / low
+status: testing           # production / testing / deprecated
+description: |
+  What does this detection identify and why does it matter?
+  Include false positive scenarios and tuning guidance.
+search: |
+  `auth_index` EventCode=XXXX
+  | stats count by src_ip, user
+  | where count > 5
+  | table _time, src_ip, user, count
+earliest_time: -60m
+cron: "0 * * * *"
+alert_threshold: 1
+suppression:
+  field: src_ip
+  period: 3600
+references:
+  - https://attack.mitre.org/techniques/T0000/
+tags: []

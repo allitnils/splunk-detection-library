@@ -1,0 +1,54 @@
+id: DET-002
+name: Impossible Travel Login
+mitre_tactic: Initial Access
+mitre_technique: T1078
+mitre_subtechnique: T1078.004
+severity: critical
+status: production
+description: |
+  Detects a single user authenticating successfully from two geographically distant
+  locations within a time window too short for physical travel. This indicates
+  credential compromise — the account is being used simultaneously or near-simultaneously
+  from two different countries or continents.
+
+  Method: calculates the great-circle distance (Haversine approximation) between the
+  two login locations. Flags pairs where distance > 500km and time delta < 2 hours.
+
+  False positive guidance:
+  - VPN exit nodes in different countries (enrich with VPN IP lists and exclude)
+  - Corporate proxy servers routing from unexpected geographies
+  - Users travelling via fast transport (unlikely for >500km in <1h)
+
+  Tuning: adjust the distance threshold (500) and time window (2h) to match your
+  user population and VPN topology.
+search: |
+  (`auth_index`) (EventCode=4624 OR "Accepted password" OR "session opened")
+  | eval user=coalesce(user, Account_Name, TargetUserName)
+  | eval src_ip=coalesce(src_ip, src, IpAddress)
+  | iplocation src_ip
+  | where isnotnull(lat) AND isnotnull(lon)
+  | eval lat_rad=lat*3.14159265/180, lon_rad=lon*3.14159265/180
+  | sort 0 user, _time
+  | streamstats current=f last(_time) AS prev_time, last(lat_rad) AS prev_lat,
+      last(lon_rad) AS prev_lon, last(Country) AS prev_country by user
+  | where isnotnull(prev_lat)
+  | eval time_delta_hours=(_time - prev_time) / 3600
+  | eval dlat=lat_rad - prev_lat
+  | eval dlon=lon_rad - prev_lon
+  | eval a=sin(dlat/2)*sin(dlat/2) + cos(prev_lat)*cos(lat_rad)*sin(dlon/2)*sin(dlon/2)
+  | eval c=2*atan2(sqrt(a), sqrt(1-a))
+  | eval distance_km=6371 * c
+  | where distance_km > 500 AND time_delta_hours < 2 AND time_delta_hours > 0
+  | eval speed_kmh=distance_km / time_delta_hours
+  | table _time, user, src_ip, Country, prev_country, distance_km, time_delta_hours, speed_kmh
+  | sort - distance_km
+earliest_time: -2h
+cron: "0 * * * *"
+alert_threshold: 1
+suppression:
+  field: user
+  period: 14400
+references:
+  - https://attack.mitre.org/techniques/T1078/
+  - https://en.wikipedia.org/wiki/Haversine_formula
+tags: [authentication, identity, geolocation, credential-compromise, windows, cloud]

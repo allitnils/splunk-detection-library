@@ -1,0 +1,105 @@
+name: Validate Detections
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'detections/**'
+      - 'lib/**'
+      - 'scripts/validate.py'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'detections/**'
+      - 'lib/**'
+      - 'scripts/validate.py'
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validate detection YAML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Run validation
+        run: python scripts/validate.py --verbose
+
+  lint-yaml:
+    name: Lint YAML syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install yamllint
+        run: pip install yamllint
+
+      - name: Lint detection files
+        run: |
+          yamllint -d '{
+            extends: default,
+            rules: {
+              line-length: {max: 300},
+              truthy: disable,
+              comments: disable,
+              document-start: disable
+            }
+          }' detections/ lib/
+
+  coverage-report:
+    name: Coverage report
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Print coverage summary
+        run: |
+          python3 - <<'EOF'
+          import yaml, re
+          from pathlib import Path
+          from collections import defaultdict
+
+          tactic_counts = defaultdict(int)
+          severity_counts = defaultdict(int)
+          total = 0
+
+          for f in sorted(Path("detections").rglob("*.yaml")):
+              if f.name.startswith("_"):
+                  continue
+              det = yaml.safe_load(f.read_text()) or {}
+              if det.get("status") == "deprecated":
+                  continue
+              tactic_counts[det.get("mitre_tactic","Unknown")] += 1
+              severity_counts[det.get("severity","unknown")] += 1
+              total += 1
+
+          print(f"\n=== Detection Library Coverage ({total} active detections) ===\n")
+          print("By tactic:")
+          for t, c in sorted(tactic_counts.items()):
+              print(f"  {t:<30} {c}")
+          print("\nBy severity:")
+          for s in ["critical","high","medium","low"]:
+              print(f"  {s:<30} {severity_counts.get(s,0)}")
+          EOF

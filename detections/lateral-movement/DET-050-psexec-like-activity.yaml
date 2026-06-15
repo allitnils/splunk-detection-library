@@ -1,0 +1,49 @@
+id: DET-050
+name: PsExec-Like Lateral Movement via Admin Shares
+mitre_tactic: Lateral Movement
+mitre_technique: T1570
+mitre_subtechnique: ""
+severity: high
+status: production
+description: |
+  Detects lateral movement patterns consistent with PsExec and similar tools that
+  use Windows administrative shares (ADMIN$, IPC$, C$) to copy and execute remote
+  services. This is one of the most common lateral movement techniques used in
+  ransomware and nation-state intrusions.
+
+  Signal combination: new service creation (Event 7045) with a short-lived service
+  name AND prior network logon to admin share (Event 4624 LogonType=3).
+
+  False positive guidance:
+  - Legitimate remote management tools (SCCM, Ansible, deployment scripts)
+  - Allowlist known management server source IPs
+  - Known service names from IT tooling (filter on ServiceFileName path)
+search: |
+  index=windows (EventCode=7045 OR (EventCode=4624 Logon_Type=3))
+  | eval event_type=case(EventCode=7045, "service_install", EventCode=4624, "network_logon", true(), "other")
+  | eval src_ip=coalesce(IpAddress, src_ip)
+  | eval service_name=coalesce(ServiceName, "")
+  | eval service_file=coalesce(ServiceFileName, ImagePath, "")
+  | eval user=coalesce(SubjectUserName, TargetUserName)
+  | eval computer=ComputerName
+  | where event_type="service_install"
+      AND (match(lower(service_file), "\\\\admin\\$|\\\\c\\$|\\\\ipc\\$")
+           OR match(lower(service_name), "^[a-f0-9]{6,8}$")
+           OR match(lower(service_file), "%temp%|\\\\temp\\\\"))
+  | join type=left computer [
+      search `windows_index` EventCode=4624 Logon_Type=3
+      | eval computer=ComputerName
+      | stats latest(IpAddress) AS last_network_logon_src by computer]
+  | table _time, computer, user, service_name, service_file, last_network_logon_src
+  | sort - _time
+earliest_time: -60m
+cron: "*/15 * * * *"
+alert_threshold: 1
+suppression:
+  field: computer
+  period: 3600
+references:
+  - https://attack.mitre.org/techniques/T1570/
+  - https://docs.microsoft.com/en-us/sysinternals/downloads/psexec
+  - https://docs.microsoft.com/en-us/windows/security/threat-protection/auditing/event-7045
+tags: [lateral-movement, psexec, admin-shares, windows, ransomware]
